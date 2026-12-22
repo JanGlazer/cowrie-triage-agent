@@ -17,7 +17,8 @@ Last full check: 2026-11-20 (second pass after the tier 1 rules from the first a
 - [x] No personal data beyond the author name in `LICENSE`.
 - [x] IOCs: full SHA-256 of the two reviewed malware uploads (README table, `src/triage.py` rule
       constants), published on purpose as IOCs; other captured hashes only as prefixes; the empty-file
-      hash. No attacker IPs, staging host or mail server address: rules and docs use placeholders.
+      hash. No attacker IPs, staging host, relay target or mail server address: rules and docs use
+      placeholders; reviewed relay targets live in the git-ignored `data/proxy_targets.txt`.
 - [x] Operator's own IPs: never in code. `self_test` reads `SELF_IPS` or the git-ignored
       `data/self_ips.txt`; examples use RFC 5737 ranges. The `mdrfckr` SSH key fragment in tests is a truncated, widely published campaign IOC.
 - [x] Docs state what is done and what is planned; nothing claims an unverified feature.

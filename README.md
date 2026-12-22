@@ -160,6 +160,20 @@ Lessons:
 
 Pending: VirusTotal lookups of the two hashes (hash only), AbuseIPDB reputation of the sources.
 
+### Second run (2026-12-22)
+
+With the first rules in place, the queue held only new behaviour: 9 verdicts. Three new `sshd`
+uploads from Go clients (each hash seen once), a one-off multi-fetcher dropper (`wget`, `curl`,
+`busybox`, `python` and `tftp` fallbacks into a hidden file), one SSH relay target that had received
+about 1,400 tunnel sessions on its SSH port, and single-command recon from busy scanners (`/bin/./uname -s -v -n -r -m`
+alone accounted for about 650 sessions from 7 IPs).
+
+The agent's rule suggestions got broader this time ("any `sshd` upload from a Go client, regardless
+of hash", "any tunnel target seen more than 50 times", "any well-known web host"). Only exact
+versions were codified: six read-only recon commands, one relay target by exact `host:port`, one
+more connectivity-check host. The new `sshd` hashes stay in the queue until they are checked. Details
+in [docs/design.md](docs/design.md).
+
 ## Status
 
 **Done**
@@ -171,6 +185,7 @@ Pending: VirusTotal lookups of the two hashes (hash only), AbuseIPDB reputation 
 - [x] Tier 2 agent v0: tool-use loop, read-only tools, verdict validation, cost caps, `chat`.
       First real run on the live queue: 11 verdicts for about $0.02
 - [x] Tier 1 rules codified from the reviewed agent verdicts; own test logins excluded (`self_test`)
+- [x] Second review round: exact recon allowlist entries and relay targets; broad suggestions rejected
 
 **Planned**
 - [ ] Prompt tuning, and grouping by source IP / HASSH so related sessions are analysed together
@@ -205,7 +220,7 @@ cp .env.example .env && chmod 600 .env     # then add your own key
 
 [![tests](../../actions/workflows/tests.yml/badge.svg)](../../actions/workflows/tests.yml)
 
-65 tests, synthetic data only (modelled on the real traffic, with documentation-range IPs), no
+69 tests, synthetic data only (modelled on the real traffic, with documentation-range IPs), no
 network and no API key: the Anthropic client is replaced by a scripted fake. No payload is
 executed; commands are plain strings.
 
@@ -217,7 +232,8 @@ python3 -m venv .venv && .venv/bin/pip install -r src/requirements.txt pytest
 - `tests/test_update.py`: loader against a database created by the old schema (migration,
   backfill, rotation, idempotence) and housekeeping retention and alert cooldown.
 - `tests/test_triage.py`: tier 1 rules end to end through the loader, including near-misses of
-  every codified campaign (extra command, other hash, new staging host) and the `self_test` allowlist.
+  every codified campaign (extra command, other hash, new staging host, other port), the rejected
+  broad suggestions, and the `self_test` / `proxy_targets.txt` local lists.
 - `tests/test_agent.py`: grouping, read-only enforcement (writes, `ATTACH`, `load_extension`
   rejected), untrusted-data encoding and an injection payload, verdict validation, budget stops,
   secrets never printed.

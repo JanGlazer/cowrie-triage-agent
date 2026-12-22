@@ -99,6 +99,13 @@ _RECON = {
     "uptime;uname -a", "uptime; uname -a", "ls 2>/dev/null",
     # MikroTik RouterOS probe (does nothing on Linux, read-only on RouterOS); see also _ROUTEROS
     "/ip cloud print",
+    # second agent run (2026-12-22). Exact strings only: the agent proposed ^(/bin/\./)?uname( -[a-z])+$,
+    # which is not needed for one bot and would let any future uname flag through unreviewed.
+    "/bin/./uname -s -v -n -r -m",          # Go client, ~650 sessions from 7 IPs; `/bin/./` is not `./file`
+    "grep -c ^processor /proc/cpuinfo",     # CPU core count (miner pre-check), libssh2 client
+    "cat /proc/loadavg", "id -un", "echo TEST",
+    "cat /bin/echo",                        # "is this a real binary?" check; the write probe that
+                                            # followed it (echo ... >/tmp/.config) is NOT allowlisted
 }
 MAX_NOISE_COMMANDS = 2
 
@@ -168,8 +175,13 @@ _SPLIT = re.compile(r"\s*(?:;|&&|\|\||\n)\s*")
 # mail target is still queued (first_seen_tunnel), later ones are counted.
 SMTP_PORTS = {25, 465, 587}
 
-# proxy_abuse: connectivity check through the honeypot, exact targets only, no commands, no files.
-PROXY_CHECK_TARGETS = {("google.com", 80)}
+# proxy_abuse: tunnel through the honeypot to an exact, reviewed host:port, no commands, no files.
+# Well-known connectivity-check hosts live here. Third-party relay targets (for example one SSH server
+# that received ~1,400 tunnels) are listed in the git-ignored data/proxy_targets.txt instead, so the
+# public repository does not name hosts that may be victims rather than attackers. Never a blanket
+# rule such as "any target seen > N times" or "any public web host": new targets must stay visible.
+PROXY_CHECK_TARGETS = {("google.com", 80), ("www.gstatic.com", 443)}
+_TARGET_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 
 # infostealer_recon: one script from many IPs that looks for Telegram Desktop session data, GSM/USB
 # modems and SMS daemons, running miners, and MikroTik RouterOS. All four markers must be present,
@@ -237,6 +249,31 @@ def load_self_ips(path=None, env=None):
         except ValueError:
             print(f"triage: ignoring invalid self IP entry {safe(it, 60)!r}", file=sys.stderr)
     return nets
+
+
+def load_proxy_targets(path=None):
+    """Exact proxy_abuse targets: PROXY_CHECK_TARGETS plus data/proxy_targets.txt.
+
+    One `host:port` per line, `#` comments, file optional and git-ignored. Hosts are compared
+    lowercased and exactly (no wildcards, no CIDR). Invalid lines are skipped with a warning.
+    """
+    path = path or os.path.join(os.path.dirname(DB_PATH), "proxy_targets.txt")
+    targets = set(PROXY_CHECK_TARGETS)
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return targets
+    for line in lines:
+        item = line.split("#", 1)[0].strip().lower()
+        if not item:
+            continue
+        host, _, port = item.rpartition(":")
+        if _TARGET_HOST.fullmatch(host) and port.isdigit() and 0 < int(port) < 65536:
+            targets.add((host, int(port)))
+        else:
+            print(f"triage: ignoring invalid proxy target {safe(item, 60)!r}", file=sys.stderr)
+    return targets
 
 
 def is_self(ip, nets):
@@ -335,7 +372,7 @@ def _infostealer(cmds, norm):
             and any(_INFO_MINER.search(c) for c in cmds) and any(_INFO_ROS.match(c) for c in norm))
 
 
-def _codified_campaign(data, cmds, norm, real_uploads):
+def _codified_campaign(data, cmds, norm, real_uploads, proxy_targets=PROXY_CHECK_TARGETS):
     """Step 3 of the decision order. Returns a label or None. See the rule comments above."""
     uploads, downloads, tunnels = real_uploads, data["downloads"], data["tunnels"]
     if not downloads and not tunnels and (norm or uploads) and _pi_scp(norm, uploads):
@@ -353,12 +390,12 @@ def _codified_campaign(data, cmds, norm, real_uploads):
     if tunnels and not cmds and not uploads and not downloads:
         if all(port in SMTP_PORTS for _h, port in tunnels):
             return "spam_relay"
-        if all(((host or "").lower(), port) in PROXY_CHECK_TARGETS for host, port in tunnels):
+        if all(((host or "").lower(), port) in proxy_targets for host, port in tunnels):
             return "proxy_abuse"
     return None
 
 
-def classify(data):
+def classify(data, proxy_targets=PROXY_CHECK_TARGETS):
     """Label from commands and payload activity alone (no database, no first-seen logic).
 
     Returns (label, kind, dropper_hit).
@@ -388,7 +425,7 @@ def classify(data):
             and all(_ROUTEROS_PRINT.fullmatch(c) or c in _RECON or c in _PROBE for c in norm)):
         return "routeros_recon", "known_campaign", False
 
-    campaign = _codified_campaign(data, cmds, norm, real_uploads)
+    campaign = _codified_campaign(data, cmds, norm, real_uploads, proxy_targets)
     if campaign:
         return campaign, "known_campaign", False
 
@@ -403,12 +440,12 @@ def classify(data):
     return "unclassified", "unknown", False
 
 
-def triage_session(db, s, fp, start_ts, src_ip=None, self_nets=()):
+def triage_session(db, s, fp, start_ts, src_ip=None, self_nets=(), proxy_targets=PROXY_CHECK_TARGETS):
     """Classify one session, update seen_keys, return (label, kind, needs_analysis, reasons)."""
     if is_self(src_ip, self_nets):
         return "self_test", "noise", 0, []          # not queued, not counted in seen_keys
     data = load_session(db, s)
-    label, kind, dropper = classify(data)
+    label, kind, dropper = classify(data, proxy_targets)
     reasons = []
     if dropper:
         reasons.append("dropper")
@@ -464,10 +501,11 @@ def run(db_path=DB_PATH, now=None):
     db = connect(db_path)
     stats = {"triaged": 0, "queued": 0, "errors": 0}
     self_nets = load_self_ips()
+    proxy_targets = load_proxy_targets()
     try:
         for i, (s, fp, start_ts, src_ip) in enumerate(pending_sessions(db, now), 1):
             try:
-                label, kind, needs, reasons = triage_session(db, s, fp, start_ts, src_ip, self_nets)
+                label, kind, needs, reasons = triage_session(db, s, fp, start_ts, src_ip, self_nets, proxy_targets)
             except Exception as e:  # noqa: BLE001 - one odd session must not block the rest
                 stats["errors"] += 1
                 print(f"triage: session {safe(s, 40)} skipped ({type(e).__name__}: {safe(e)})", file=sys.stderr)

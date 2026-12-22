@@ -57,7 +57,22 @@ A human reviews it and codifies a narrower version with tests. Rules of thumb us
 | `sshole_access_check` | low | the same markers and checks without any fetch |
 | `infostealer_recon` | medium | Telegram `tdata` + modem/SMS probes + miner grep + `/ip cloud print`, no dropper, no writes, no files |
 | `spam_relay` | medium | only `direct-tcpip` to ports 25/465/587, no commands, no files |
-| `proxy_abuse` | low | only `direct-tcpip` to a listed connectivity-check target (`google.com:80`), no commands |
+| `proxy_abuse` | low | only `direct-tcpip` to an exact reviewed `host:port`: connectivity checks in code (`google.com:80`, `www.gstatic.com:443`), third-party relay targets in the git-ignored `data/proxy_targets.txt`; no commands, no files |
+
+Second review round (agent run of 2026-12-22, 9 verdicts). Adopted: six exact read-only commands for
+`recon_single` (`/bin/./uname -s -v -n -r -m`, `grep -c ^processor /proc/cpuinfo`, `cat /proc/loadavg`,
+`id -un`, `echo TEST`, `cat /bin/echo`), one relay target by exact `host:port`, `www.gstatic.com:443`.
+Rejected or narrowed:
+
+- "Any `sshd` upload from a Go client is the known campaign, regardless of hash." Three new `sshd`
+  hashes arrived; they are probably the same family, but a filename is attacker-chosen, so each hash
+  stays `upload` / queued until it is checked (VirusTotal, hash only) and added to the rule.
+- "`^(/bin/\./)?uname( -[a-z])+$` is recon." One bot uses one exact string; that string is allowlisted.
+- "Any tunnel target seen in more than 50 sessions is noise" and "any well-known web host on
+  80/443 is noise." Both would hide a new target behind a count or a guess; targets are listed
+  one by one instead.
+- Port 25/465/587 by port, not by host: already the `spam_relay` rule.
+- The `update.sh` / `.k9up` multi-fetcher dropper stays a queued `dropper`; no rule for a one-off.
 
 Known limitation: rules are per session. The agent's analysis is per group, so links across
 groups (the same actor uploading in one session and executing in another, or the same SSHOLE

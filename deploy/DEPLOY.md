@@ -17,6 +17,11 @@ Your own test logins: list your home IPs (or CIDR, if your ISP rotates addresses
 `data/self_ips.txt`, one per line. That directory is git-ignored. Those sessions are labelled
 `self_test` and never reach the tier 2 queue or `seen_keys`. Run `triage.py --rebuild` after editing it.
 
+Reviewed relay targets (third-party hosts abused through `direct-tcpip`): `data/proxy_targets.txt`,
+one exact `host:port` per line, `#` comments. Matching sessions with no commands and no files get
+`proxy_abuse`. Kept out of the repository on purpose, because such a host may be a victim.
+Run `triage.py --rebuild` after editing it.
+
 Upgrades are additive: `schema.sql` uses `CREATE TABLE IF NOT EXISTS` and the loader migrates old
 databases. Back up `data/cowrie.db` under the loader lock before an upgrade:
 `flock /tmp/cowrie-loader.lock cp data/cowrie.db data/cowrie.db.bak`.
