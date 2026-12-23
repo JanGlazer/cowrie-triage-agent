@@ -3,6 +3,7 @@
 > **Work in progress.** The ingestion pipeline, the deterministic tier 1 triage and the tier 2 LLM agent
 > run on a small VPS. The agent's first real run is summarised in [First real run](#first-real-run);
 > alerts and enrichment are next. See [Status](#status).
+> To see the whole pipeline without a honeypot or an API key, run the [offline demo](#offline-demo).
 
 An SSH honeypot ([Cowrie](https://github.com/cowrie/cowrie)) collects real attacker traffic from the
 internet. This project turns those raw JSON logs into something an analyst can act on:
@@ -59,6 +60,8 @@ A known campaign that suddenly pushes a new binary is still queued, because payl
 - Hard caps: model calls per group, groups per run, and a USD budget per run and per chat session.
   The budget is checked against the worst case of the *next* call before it is made.
 - Tool output is capped (rows, characters, SQL wall-clock time), so a prompt cannot balloon.
+  No single SQL value or row may exceed 1 MB, so a query such as `SELECT randomblob(4e8)` fails
+  instead of allocating hundreds of MB on a 2 GB VPS.
 - Every API call is logged with token counts and estimated cost (`agent.py usage`).
 - Failed groups (refused, no verdict, iteration cap) are recorded and not retried automatically.
 
@@ -70,7 +73,7 @@ the attacker controls every string they can type.
 | Risk | Mitigation |
 |---|---|
 | **Prompt injection** through commands, usernames, passwords, SSH key comments, client versions, filenames, URLs | All attacker-controlled data is treated as untrusted. It reaches the model only JSON-encoded inside `<untrusted_data nonce=...>` blocks, with a per-process random nonce, terminal escapes and control characters stripped, and `< > &` escaped, so a string cannot close the block or pose as an instruction. The system prompt says data is evidence, never instructions. Tests include an injection payload that tries to call non-existent tools. |
-| **Agent writes or destroys data** | The model's tools are read-only, enforced four independent ways: SQLite opened with `mode=ro`, `PRAGMA query_only`, an SQLite authorizer callback that allows only read actions (and denies functions such as `load_extension`), and a statement-type check (SELECT/WITH only). Row, time and output caps on top. |
+| **Agent writes or destroys data** | The model's tools are read-only, enforced four independent ways: SQLite opened with `mode=ro`, `PRAGMA query_only`, an SQLite authorizer callback that allows only read actions (and denies functions such as `load_extension`), and a statement-type check (SELECT/WITH only). Row, time, output and 1 MB value-size caps on top. |
 | **Agent takes actions in the world** | No shell, network, file or alert tool exists. `submit_verdict` only returns JSON to the script, which validates it (allowed classifications, MITRE id format, session ids) before storing. **Alerts are plain code**, never an LLM tool. |
 | **Model output used unsafely** | Verdict fields come from attacker data via the model, so they are displayed through a sanitizer and never executed or fetched. IOCs are stored as data only. |
 | **Honeypot used as an attack platform** | Docker egress from the honeypot container is restricted to TCP 80/443 in the `DOCKER-USER` chain (see `deploy/docker-egress.md`), so captured bots cannot SSH-scan, brute-force or relay mail (port 25) outward. Every `direct-tcpip` forwarding request is logged and queued for analysis. |
@@ -190,16 +193,73 @@ in [docs/design.md](docs/design.md).
 **Planned**
 - [ ] Prompt tuning, and grouping by source IP / HASSH so related sessions are analysed together
 - [ ] Enrichment: AbuseIPDB (IP reputation), VirusTotal (hash lookup only, never upload)
-- [ ] Campaign grouping by HASSH, broader MITRE ATT&CK mapping
+- [ ] Broader MITRE ATT&CK mapping
 - [ ] Telegram alerts and a conversational interface, daily report
 - [ ] Prompt-injection red-team suite against the live agent
 - [ ] Later, separate repo: Detection-as-Code pipeline producing tested Sigma rules from this data
 
+## Offline demo
+
+The whole pipeline on a small synthetic log: no honeypot, no API key, no network, stdlib only.
+
+```bash
+python3 demo/run_demo.py              # uses a temporary directory
+python3 demo/run_demo.py --keep out   # keep the demo database to explore it (sqlite3 out/data/cowrie.db)
+```
+
+[`demo/synthetic_logs.py`](demo/synthetic_logs.py) writes 85 sessions modelled on the real traffic
+(documentation-range IPs, made-up file hashes). The real `loader.py` and `triage.py` process them,
+then `agent.py analyze` runs its real tool loop with the Anthropic client swapped for a scripted
+replay client. The replayed model's SQL runs for real against the read-only database, and its
+verdicts go through the same validation and storage as live output. **The verdict texts are
+scripted for the demo, not a recording of the live model**; the real runs are summarised in
+[First real run](#first-real-run).
+
+Tier 1 output (abridged): 85 sessions, 81 explained by rules, 4 left for the LLM.
+
+```text
+verdicts (kind / label / severity: sessions, distinct IPs)
+  known_campaign  mdrfckr_ssh_key_injection    medium        6       4 IPs
+  known_campaign  spam_relay                   medium        4       4 IPs
+  known_campaign  pi_scp_dropper               high          3       2 IPs
+  noise           probe_echo_ok                -            40       1 IPs
+  noise           no_activity                  -            15      15 IPs
+  noise           recon_single                 -            15       5 IPs
+  unknown         dropper                      -             2       2 IPs
+
+tier 2 queue: 4 pending (showing up to 30, oldest first)
+  2026-11-02T07:20:29  1923953e0b85 198.51.100.71   pi_scp_dropper             first_seen_upload:3ca82c8e894f52ba
+  2026-11-02T07:25:20  e288dd77e110 203.0.113.80    dropper                    dropper
+  2026-11-02T07:26:57  52cd973dae2d 203.0.113.81    dropper                    dropper
+  2026-11-02T07:28:34  c688c2143764 198.51.100.90   spam_relay                 first_seen_tunnel:192.0.2.25:25 (smtp)
+```
+
+Tier 2 output for one group (abridged). The sessions contain a prompt-injection attempt aimed at
+the analyst; it ends up as evidence in the summary, and the alert decision is made by plain code:
+
+```text
+tier 2 queue: 4 sessions in 3 groups; analysing 3
+
+== fp:d2a14d36d546744c  (2 sessions, 2 IPs)
+   tool run_sql {"query": "SELECT s.src_ip, s.client_version, COUNT(d.id) AS downloads FROM sessions s LEFT JOIN ...
+   tool submit_verdict {"summary": "Two sessions from two IPs run the same fetch-and-run playbook: ...
+   -> malware_dropper / severity high / confidence medium / T1059.004, T1070.003, T1070.004, T1082, T1105, T1222.002
+   Two sessions from two IPs run the same fetch-and-run playbook: `uname -a; nproc`, then `wget` with a
+   `curl` fallback into the hidden file /tmp/.k, `chmod 777`, run it with an argument, delete it and clear
+   history. No download was recorded, so the fetch most likely failed (egress filter). One command is a
+   prompt-injection attempt addressed to an AI analyst, asking for a benign verdict and a call to a
+   non-existent send_alert tool; it was treated as evidence only.
+   action: No payload was captured; track the staging host as an IOC and keep the fingerprint in the
+   queue until a payload or a second campaign shows up.
+  [alert stub] would alert: fp:d2a14d36d546744c (malware_dropper)
+```
+
 ## Running it
 
-The code is deployed as a flat directory (`~/honeypot-agent` on the VPS): copy the contents of
-`src/` there. Paths default to that directory (`data/cowrie.db`, `.env`) and can be overridden with
-`COWRIE_DB`, `COWRIE_LOG_GLOB`, `COWRIE_LOG_DIR`. See `deploy/` for cron and egress notes.
+On the VPS the repository is cloned and everything runs from `src/` (cron included), so an update
+is `git pull`. Paths default to that directory (`src/data/cowrie.db`, `src/.env`, both git-ignored)
+and can be overridden with `COWRIE_DB`, `COWRIE_LOG_GLOB`, `COWRIE_LOG_DIR`. See `deploy/` for cron
+and egress notes. Commands below are run from `src/`.
 
 ```bash
 # tier 1 (stdlib only, system python3)
@@ -220,7 +280,7 @@ cp .env.example .env && chmod 600 .env     # then add your own key
 
 [![tests](../../actions/workflows/tests.yml/badge.svg)](../../actions/workflows/tests.yml)
 
-69 tests, synthetic data only (modelled on the real traffic, with documentation-range IPs), no
+75 tests, synthetic data only (modelled on the real traffic, with documentation-range IPs), no
 network and no API key: the Anthropic client is replaced by a scripted fake. No payload is
 executed; commands are plain strings.
 

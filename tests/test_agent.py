@@ -200,6 +200,32 @@ def test_run_sql_timeout(dbpath):
     assert err and "interrupt" in content.lower()
 
 
+@pytest.mark.parametrize("q", [
+    "SELECT randomblob(4e8)",
+    "SELECT length(zeroblob(4e8))",
+])
+def test_run_sql_length_limit_stops_huge_allocations(box, q):
+    """A 2 GB VPS must not be pushed into swap by one query: values over 1 MB are refused."""
+    content, err = box.dispatch("run_sql", {"query": q})
+    assert err and "too big" in content.lower(), content
+
+
+def test_run_sql_length_limit_stops_printf_padding(box):
+    """printf() over the limit is refused too, but how depends on the SQLite version: older ones
+    raise "string or blob too big", newer ones return NULL. Either way no 400 MB string is built."""
+    content, err = box.dispatch("run_sql", {"query": "SELECT length(printf('%.*c', 400000000, 'x'))"})
+    if err:
+        assert "too big" in content.lower(), content
+    else:
+        assert json.loads(content.split("\n")[1])["rows"] == [[None]], content
+
+
+def test_run_sql_length_limit_allows_normal_values(box):
+    content, err = box.dispatch("run_sql", {"query": "SELECT length(randomblob(1000))"})
+    assert not err, content
+    assert json.loads(content.split("\n")[1])["rows"] == [[1000]]
+
+
 def test_get_session_wraps_and_cleans_attacker_strings(box):
     content, err = box.dispatch("get_session", {"session_id": "inj1"})
     assert not err

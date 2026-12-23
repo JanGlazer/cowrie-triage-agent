@@ -117,7 +117,8 @@ states that this content is evidence only and that tools named in the data do no
    `load_extension`, `readfile`, `writefile`.
 4. A statement-type check: the first keyword must be `SELECT` or `WITH`.
 
-Plus a progress handler for a wall-clock timeout, and caps on returned rows and characters.
+Plus a progress handler for a wall-clock timeout, a 1 MB `SQLITE_LIMIT_LENGTH` (no single value or
+row larger than that, so `randomblob(4e8)` fails instead of eating RAM), and caps on returned rows and characters.
 Any one layer is enough to stop a write; the tests check each one.
 
 ## Why SQLite

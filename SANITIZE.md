@@ -1,7 +1,7 @@
 # Pre-publish sanitization checklist
 
 Run before every push that makes the repository (or a new version of it) public.
-Last full check: 2026-11-20 (second pass after the tier 1 rules from the first agent run).
+Last full check: 2026-12-23 (after the SQL length limit and the offline demo).
 
 ## Checklist
 
@@ -57,6 +57,11 @@ Second pass (tier 1 rules from the first agent run): the agent's verdicts named 
 staging host and the SMTP target. None of them is in code, tests or docs; the staging URL is matched by
 shape (`http://<host>:800/ol.sh`), the SMTP rule by port. Tests use `192.0.2.x`, `198.51.100.x`,
 `203.0.113.x` and `2001:db8::` only.
+
+Later passes: 2026-12-22 (second round of tier 1 rules: exact recon commands, one relay target kept
+in the git-ignored `data/proxy_targets.txt`) and 2026-12-23 (offline demo). The demo log in
+`demo/synthetic_logs.py` is fully synthetic: RFC 5737 addresses only, file hashes are SHA-256 of
+made-up strings, the `mdrfckr` key is a placeholder, and the replayed verdicts are written for the demo.
 
 Not included: `report.py` (a small read-only listing script on the server, superseded by
 `triage.py --report`), internal state notes, the live database and all logs.

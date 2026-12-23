@@ -62,11 +62,13 @@ EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 # Config (.env + environment). Only ANTHROPIC_API_KEY and AGENT_* keys are read from .env.
 # ============================================================================================
 
-def load_env(path=ENV_PATH):
+def load_env(path=None):
     """Copy ANTHROPIC_API_KEY and AGENT_* from .env into os.environ (real env vars win).
 
     Returns a list of warnings (e.g. .env readable by other users). Never returns or prints values.
+    ENV_PATH is looked up at call time, so tests and the demo can point it elsewhere.
     """
+    path = path or ENV_PATH
     warnings = []
     try:
         mode = os.stat(path).st_mode
@@ -209,6 +211,7 @@ class ToolError(Exception):
 
 _ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                     getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
+SQL_MAX_LENGTH = 1_000_000   # bytes; largest string/blob/row the model's SQL may build or read
 _DENIED_FUNCTIONS = {"load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"}
 _FIRST_WORD = re.compile(r"^\s*(?:(?:--[^\n]*\n|/\*.*?\*/)\s*)*(\w+)", re.DOTALL)
 
@@ -220,13 +223,18 @@ class ReadOnlyDB:
     3. an authorizer that allows only SELECT / column reads / ordinary functions
        (denies PRAGMA, ATTACH, writes, temp tables, load_extension, ...),
     4. run_sql() also rejects anything that does not start with SELECT or WITH.
-    Python's sqlite3 additionally refuses more than one statement per execute()."""
+    Python's sqlite3 additionally refuses more than one statement per execute().
+    Resource caps on top: a wall-clock deadline (progress handler) and a 1 MB limit on any single
+    string, blob or row, so `SELECT randomblob(4e8)` fails instead of allocating 400 MB."""
 
     def __init__(self, path, timeout_s=5.0):
         self.timeout_s = timeout_s
         self._deadline = None
         self.db = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=30)
         self.db.execute("PRAGMA query_only = ON")
+        # Memory cap: no value or row larger than 1 MB (randomblob, zeroblob, printf padding,
+        # group_concat over everything). Tool output is capped far lower anyway.
+        self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, SQL_MAX_LENGTH)
         self.db.set_authorizer(self._authorize)
         self.db.set_progress_handler(self._progress, 20_000)
 

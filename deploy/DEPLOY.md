@@ -5,7 +5,8 @@ Target: a small Linux VPS (2 GB RAM is enough), Docker, Python 3.11+.
 1. Run Cowrie in Docker (official image, Compose), JSON logging enabled, logs bind-mounted to the
    host (default path used here: `~/cowrie/var/log/cowrie/cowrie.json*`). Restrict egress first:
    see `docker-egress.md`.
-2. Copy the contents of `src/` to `~/honeypot-agent/`.
+2. `git clone` this repository (a read-only deploy key is enough) and `cd` into its `src/`;
+   everything below runs from there, and updates are `git pull`.
 3. `python3 loader.py` once by hand (creates `data/cowrie.db` from `schema.sql`), then
    `python3 triage.py --report`.
 4. Add the cron lines from `crontab.example`.
